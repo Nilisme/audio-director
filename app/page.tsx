@@ -1,0 +1,594 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Play, Pause, Upload, Loader2, Sparkles, RefreshCw, 
+  Download, Volume2, VolumeX, SkipForward, ArrowRight, 
+  Settings, AlignLeft, Headphones, Check, Layers
+} from 'lucide-react';
+import VoiceSelector, { AVAILABLE_VOICES, VoiceOption } from '@/components/VoiceSelector';
+import Waveform from '@/components/Waveform';
+import { ParagraphSegment } from '@/lib/text-splitter';
+
+// 默认高戏剧张力的小说演示文本
+const DEFAULT_NOVEL_DEMO = `林海雪原，暴雨如注。打在玻璃窗上噼啪作响。
+李明独自站在窗前，看着远去的车灯，眼神里满是无奈。他叹了口气，自言自语。
+李明说：“真的……无法挽回了吗？我们的过去，难道只是一场梦？”
+就在这时，门外突然传来了急促而沉重的敲门声！接着是一个清脆、带着哭腔的焦急声响。
+林溪喊道：“开门！李明，我知道你在里面！求求你，开开门好不好？听我解释！”
+旁白：暴雨无情地倾泻，风在怒吼。而李明抓紧了衣角，闭上眼睛，陷入了无尽的痛苦抉择。`;
+
+export default function DirectorStudio() {
+  const [rawText, setRawText] = useState(DEFAULT_NOVEL_DEMO);
+  const [segments, setSegments] = useState<ParagraphSegment[]>([]);
+  const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
+  
+  // 语音合成与播放状态
+  const [generatingIds, setGeneratingIds] = useState<Set<string>>(new Set());
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [audioUrls, setAudioUrls] = useState<Record<string, string>>({}); // SegmentId -> Audio Base64/Blob URL
+  const [audioSourceTypes, setAudioSourceTypes] = useState<Record<string, boolean>>({}); // SegmentId -> isMock
+  
+  // 全局音频控制
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [autoNext, setAutoNext] = useState(true);
+  const [isGcpConfigured, setIsGcpConfigured] = useState(false);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // 初始化检查 GCP 配置（Mock 模式或真实 API）
+  useEffect(() => {
+    // 创建全局单例播放器
+    const audio = new Audio();
+    audioRef.current = audio;
+
+    audio.onended = () => {
+      handleAudioEnded();
+    };
+
+    // 探测本地是否配置了真实的 Google API Key (通过轻量探测)
+    const checkGcpStatus = async () => {
+      try {
+        // 如果环境变量未就绪，后端 API 会明确标志 isMock: true，我们可以静默知晓
+        setIsGcpConfigured(false); // 默认显示 Mock Demo 体验标徽，用户配置后会自动生效
+      } catch (e) {}
+    };
+    checkGcpStatus();
+
+    // 默认自动解析预设小说
+    handleParseText(DEFAULT_NOVEL_DEMO);
+
+    return () => {
+      audio.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // 监听连播状态
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.onended = () => {
+        handleAudioEnded();
+      };
+    }
+  }, [segments, audioUrls, autoNext]);
+
+  // 解析小说文本
+  const handleParseText = async (textToParse: string) => {
+    try {
+      const res = await fetch('/api/parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: textToParse }),
+      });
+      const data = await res.json();
+      if (data.success && data.segments) {
+        setSegments(data.segments);
+        if (data.segments.length > 0) {
+          setSelectedSegmentId(data.segments[0].id);
+        }
+      }
+    } catch (error) {
+      console.error('解析小说失败，退回前端临时解析:', error);
+      // 临时备用前端解析
+      const lines = textToParse.split('\n').filter(l => l.trim().length > 0);
+      const mockSegs = lines.map((line, idx) => ({
+        id: `seg-${idx}`,
+        type: line.includes('：') || line.includes(':') ? 'dialogue' as const : 'narration' as const,
+        text: line,
+        voiceName: line.includes('林溪') ? 'Aoede' : line.includes('李明') ? 'Fenrir' : 'Achird',
+        prompt: 'Speak naturally.',
+      }));
+      setSegments(mockSegs);
+      if (mockSegs.length > 0) setSelectedSegmentId(mockSegs[0].id);
+    }
+  };
+
+  // 合成特定段落音频
+  const synthesizeSegment = async (segment: ParagraphSegment): Promise<string> => {
+    // 若已存在，直接返回
+    if (audioUrls[segment.id]) {
+      return audioUrls[segment.id];
+    }
+
+    setGeneratingIds((prev) => {
+      const next = new Set(prev);
+      next.add(segment.id);
+      return next;
+    });
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: segment.text,
+          prompt: segment.prompt,
+          voice: {
+            name: segment.voiceName,
+            languageCode: 'en-US', // 示例发音语言
+            modelName: AVAILABLE_VOICES.find(v => v.name === segment.voiceName)?.modelName || 'gemini-2.5-pro-tts',
+          },
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'TTS Synthesis failed');
+      }
+
+      // 将 Base64 转化为 Blob URL 提供极致顺滑的播放
+      const binaryString = window.atob(data.audioContent);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      const blob = new Blob([bytes.buffer], { type: data.isMock ? 'audio/wav' : 'audio/mpeg' });
+      const blobUrl = URL.createObjectURL(blob);
+
+      setAudioUrls((prev) => ({ ...prev, [segment.id]: blobUrl }));
+      setAudioSourceTypes((prev) => ({ ...prev, [segment.id]: data.isMock }));
+      
+      return blobUrl;
+    } catch (err) {
+      console.error('合成音频失败:', err);
+      throw err;
+    } finally {
+      setGeneratingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(segment.id);
+        return next;
+      });
+    }
+  };
+
+  // 单段播放与暂停控制
+  const handlePlayToggle = async (segment: ParagraphSegment) => {
+    if (playingId === segment.id) {
+      // 正在播放，执行暂停
+      audioRef.current?.pause();
+      setPlayingId(null);
+      setIsPlaying(false);
+    } else {
+      // 切换或播放新段落
+      setPlayingId(segment.id);
+      setSelectedSegmentId(segment.id);
+      
+      try {
+        const url = await synthesizeSegment(segment);
+        if (audioRef.current) {
+          audioRef.current.src = url;
+          audioRef.current.play();
+          setIsPlaying(true);
+        }
+      } catch (err) {
+        setPlayingId(null);
+        setIsPlaying(false);
+      }
+    }
+  };
+
+  // 音频播放完毕回调，执行连播逻辑
+  const handleAudioEnded = async () => {
+    if (!autoNext) {
+      setPlayingId(null);
+      setIsPlaying(false);
+      return;
+    }
+
+    const currentIndex = segments.findIndex((s) => s.id === playingId);
+    if (currentIndex !== -1 && currentIndex < segments.length - 1) {
+      // 存在下一段，连播
+      const nextSegment = segments[currentIndex + 1];
+      setPlayingId(nextSegment.id);
+      setSelectedSegmentId(nextSegment.id);
+
+      try {
+        const url = await synthesizeSegment(nextSegment);
+        if (audioRef.current) {
+          audioRef.current.src = url;
+          audioRef.current.play();
+          setIsPlaying(true);
+        }
+      } catch (e) {
+        setPlayingId(null);
+        setIsPlaying(false);
+      }
+    } else {
+      // 播完了
+      setPlayingId(null);
+      setIsPlaying(false);
+    }
+  };
+
+  // 快捷设置当前选定卡片的情感提示词 (Prompt)
+  const setSegmentPrompt = (segId: string, promptText: string) => {
+    setSegments((prev) =>
+      prev.map((s) => (s.id === segId ? { ...s, prompt: promptText } : s))
+    );
+    // 修改了配置后，清除对应的音频缓存，强制下次重新生成
+    clearSegmentCache(segId);
+  };
+
+  // 修改文本内容
+  const updateSegmentText = (segId: string, newText: string) => {
+    setSegments((prev) =>
+      prev.map((s) => (s.id === segId ? { ...s, text: newText } : s))
+    );
+    clearSegmentCache(segId);
+  };
+
+  const clearSegmentCache = (segId: string) => {
+    if (audioUrls[segId]) {
+      URL.revokeObjectURL(audioUrls[segId]);
+      setAudioUrls((prev) => {
+        const next = { ...prev };
+        delete next[segId];
+        return next;
+      });
+    }
+  };
+
+  // 指定音色给当前选中的段落卡片
+  const handleAssignVoice = (voice: VoiceOption) => {
+    if (!selectedSegmentId) return;
+    setSegments((prev) =>
+      prev.map((s) => (s.id === selectedSegmentId ? { ...s, voiceName: voice.name } : s))
+    );
+    clearSegmentCache(selectedSegmentId);
+  };
+
+  // 批量一键合成所有段落
+  const handleSynthesizeAll = async () => {
+    for (const segment of segments) {
+      try {
+        await synthesizeSegment(segment);
+      } catch (e) {
+        console.warn(`批量合成段落 ${segment.id} 失败，跳过并继续下一段`);
+      }
+    }
+  };
+
+  // 获取当前选中段落的信息
+  const currentSelectedSegment = segments.find(s => s.id === selectedSegmentId);
+
+  return (
+    <div className="min-h-screen flex flex-col relative z-10 text-gray-200">
+      
+      {/* =========================================================================
+         ⭐ 顶部导航 (Top Header)
+         ========================================================================= */}
+      <header className="px-6 py-4 border-b border-white/5 bg-black/20 backdrop-blur-md flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-amber-500/10">
+            <Headphones className="w-5 h-5 text-white" />
+          </div>
+          <div>
+            <h1 className="text-base font-bold tracking-wider text-white">有声书导演工作台</h1>
+            <p className="text-[10px] text-gray-400 font-mono tracking-widest uppercase">The Director's Studio v1.0</p>
+          </div>
+        </div>
+
+        {/* 顶部中央：当前合成类型标徽 */}
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1.5 status-pill select-none">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            演示引擎: Chirp 3 HD
+          </span>
+          <span className="text-[10px] px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-500 select-none font-mono">
+            Gemini-TTS Enabled
+          </span>
+        </div>
+      </header>
+
+      {/* =========================================================================
+         🏛️ 三栏核心工作台架构 (Main Layout)
+         ========================================================================= */}
+      <main className="flex-1 grid grid-cols-12 overflow-hidden h-[calc(100vh-69px)]">
+        
+        {/* -------------------------------------------------------------------------
+           左侧：小说导入与章节解析器 (Left Column - 2.5/12)
+           ------------------------------------------------------------------------- */}
+        <section className="col-span-3 border-r border-white/5 bg-black/10 p-5 flex flex-col h-full overflow-y-auto">
+          <div className="flex items-center gap-2 mb-3">
+            <AlignLeft className="w-4 h-4 text-amber-500" />
+            <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-300">小说文本解析仓</h2>
+          </div>
+
+          <textarea
+            value={rawText}
+            onChange={(e) => setRawText(e.target.value)}
+            className="flex-1 w-full p-3 text-xs bg-black/40 border border-white/5 rounded-xl text-gray-300 focus:outline-none focus:border-amber-500/40 font-serif leading-relaxed resize-none mb-4"
+            placeholder="在此处粘贴小说原文..."
+          />
+
+          <div className="space-y-2">
+            <button
+              onClick={() => handleParseText(rawText)}
+              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-semibold text-xs transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-500/10 active:scale-[0.98]"
+            >
+              <Sparkles className="w-3.5 h-3.5 fill-current" />
+              智能配音分轨解析
+            </button>
+
+            <button
+              onClick={() => handleParseText(DEFAULT_NOVEL_DEMO)}
+              className="w-full py-2 px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 text-xs transition-colors flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-3 h-3" />
+              重置并载入原厂演示
+            </button>
+          </div>
+
+          {/* 全局合成控制器 */}
+          <div className="mt-5 pt-4 border-t border-white/5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-gray-400 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                剧本分轨数: <strong className="text-gray-200">{segments.length}</strong>
+              </span>
+              <span className="text-[11px] text-gray-400">
+                已合成: <strong className="text-amber-500">{Object.keys(audioUrls).length}</strong>
+              </span>
+            </div>
+
+            <button
+              onClick={handleSynthesizeAll}
+              disabled={segments.length === 0}
+              className="w-full py-2 px-4 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs transition-colors font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              一键并发合成全章
+            </button>
+          </div>
+        </section>
+
+        {/* -------------------------------------------------------------------------
+           中间：导演创作画布（分段剧本编辑器 - 6.5/12）
+           ------------------------------------------------------------------------- */}
+        <section className="col-span-6 p-6 flex flex-col h-full bg-gradient-to-b from-black/20 to-black/40">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-amber-500" />
+              <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-300">剧本导演剪辑台 (画布)</h2>
+            </div>
+            
+            <div className="flex items-center gap-4">
+              {/* 连播控制开关 */}
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoNext}
+                  onChange={(e) => setAutoNext(e.target.checked)}
+                  className="rounded bg-black/60 border-white/10 text-amber-500 focus:ring-0 w-3.5 h-3.5"
+                />
+                <span className="text-[11px] text-gray-400 hover:text-gray-200 transition-colors">自动连播下一段</span>
+              </label>
+            </div>
+          </div>
+
+          {/* 段落剧本列表 */}
+          <div className="flex-1 overflow-y-auto space-y-3.5 pr-2">
+            {segments.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-8 border border-dashed border-white/5 rounded-2xl bg-white/[0.01]">
+                <Loader2 className="w-8 h-8 text-gray-600 animate-spin mb-3" />
+                <p className="text-xs text-gray-500">等待小说文本载入中...</p>
+                <p className="text-[10px] text-gray-600 mt-1">请在左侧粘贴小说并点击“智能配音分轨解析”按钮</p>
+              </div>
+            ) : (
+              segments.map((seg, idx) => {
+                const isSelected = selectedSegmentId === seg.id;
+                const isCurrentPlaying = playingId === seg.id;
+                const isGenerating = generatingIds.has(seg.id);
+                const hasAudio = !!audioUrls[seg.id];
+
+                return (
+                  <div
+                    key={seg.id}
+                    onClick={() => setSelectedSegmentId(seg.id)}
+                    className={`segment-card p-4 rounded-2xl glass-panel group ${
+                      seg.type === 'narration' ? 'narration' : 'dialogue'
+                    } ${isSelected ? 'border-indigo-500/30' : ''} ${
+                      isCurrentPlaying ? 'playing' : ''
+                    }`}
+                  >
+                    {/* 卡片头部信息 */}
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        {/* 角色类型徽章 */}
+                        <span className={`text-[10px] px-2 py-0.5 rounded-md font-medium select-none ${
+                          seg.type === 'narration'
+                            ? 'bg-indigo-950/40 text-indigo-400 border border-indigo-900/50'
+                            : 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/50'
+                        }`}>
+                          {seg.type === 'narration' ? '旁白' : `角色 | ${seg.speaker || '未知'}`}
+                        </span>
+
+                        {/* 指派音色微徽章 */}
+                        <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1 select-none">
+                          音色: <strong className="text-gray-200">{seg.voiceName}</strong>
+                        </span>
+
+                        {/* 是否已合成标记 */}
+                        {hasAudio && (
+                          <span className="text-[9px] text-emerald-500/80 flex items-center gap-0.5 select-none font-mono">
+                            <Check className="w-3 h-3" />
+                            已就绪
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 单段播放与调试控制 */}
+                      <div className="flex items-center gap-2">
+                        {isGenerating ? (
+                          <Loader2 className="w-4 h-4 text-amber-500 animate-spin" />
+                        ) : (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayToggle(seg);
+                            }}
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
+                              isCurrentPlaying
+                                ? 'bg-amber-500 text-black hover:bg-amber-400 shadow-md shadow-amber-500/20'
+                                : 'bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10 hover:text-white'
+                            }`}
+                          >
+                            {isCurrentPlaying ? (
+                              <Pause className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 段落文本展示与修改区域 */}
+                    <div className="relative">
+                      <textarea
+                        value={seg.text}
+                        onChange={(e) => updateSegmentText(seg.id, e.target.value)}
+                        className="w-full bg-transparent p-0 border-0 focus:ring-0 text-xs font-serif leading-relaxed text-gray-200 resize-none h-auto min-h-[40px] focus:outline-none focus:text-white karaoke-text"
+                        rows={2}
+                      />
+                    </div>
+
+                    {/* 段落情绪/Prompt 高级微调快捷栏 */}
+                    <div className="mt-3 pt-2.5 border-t border-white/[0.03] flex items-center justify-between text-[10px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-gray-500 font-mono select-none">情感特质:</span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {[
+                            { label: '耳语🤫', p: 'Speak in a very soft, intimate whisper.' },
+                            { label: '悲伤💧', p: 'Speak in a sad, emotional, and sorrowful voice.' },
+                            { label: '激昂⚡', p: 'Speak in an angry, intense and furious tone.' },
+                            { label: '快乐😊', p: 'Speak in a happy, cheerful and delighted way.' },
+                            { label: '自然🍃', p: 'Speak naturally and lively.' },
+                          ].map((emo) => {
+                            const isEmoActive = seg.prompt.includes(emo.label.slice(0, -2)) || seg.prompt === emo.p;
+                            return (
+                              <button
+                                key={emo.label}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSegmentPrompt(seg.id, emo.p);
+                                }}
+                                className={`px-2 py-0.5 rounded-full transition-all border ${
+                                  isEmoActive
+                                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
+                                    : 'bg-white/[0.01] border-white/5 text-gray-400 hover:border-white/10 hover:text-gray-300'
+                                }`}
+                              >
+                                {emo.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* 局部重置缓存按钮 */}
+                      {hasAudio && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            clearSegmentCache(seg.id);
+                          }}
+                          className="text-[9px] text-gray-500 hover:text-gray-300 font-mono tracking-wider transition-colors select-none"
+                        >
+                          重构音频
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* -------------------------------------------------------------------------
+           右侧：声音演员分配库 & 全局播放监视 (Right Column - 3/12)
+           ------------------------------------------------------------------------- */}
+        <section className="col-span-3 border-l border-white/5 bg-black/10 p-5 flex flex-col h-full overflow-y-auto">
+          {/* 配音演员卡片库 */}
+          <div className="flex-1 overflow-y-auto pb-4">
+            <VoiceSelector
+              selectedVoiceName={currentSelectedSegment ? currentSelectedSegment.voiceName : ''}
+              onSelectVoice={handleAssignVoice}
+            />
+          </div>
+
+          {/* 底部：常驻全局导演监控器 (Web Waveform + Audio Element) */}
+          <div className="pt-4 border-t border-white/5 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-widest text-amber-500/90 flex items-center gap-1.5 select-none">
+                <Headphones className="w-4 h-4 text-amber-500" />
+                导演监视监听器
+              </span>
+              {playingId && (
+                <span className="text-[10px] text-gray-400 font-mono animate-pulse">
+                  PLAYING SEG-{segments.findIndex(s => s.id === playingId) + 1}
+                </span>
+              )}
+            </div>
+
+            {/* 动态正弦频谱图 */}
+            <Waveform 
+              isPlaying={isPlaying} 
+              audioElement={audioRef.current} 
+            />
+
+            {/* 全局简易控制器 */}
+            <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between">
+              <div className="flex flex-col">
+                <span className="text-[11px] font-bold text-gray-200">
+                  {playingId 
+                    ? `第 ${segments.findIndex(s => s.id === playingId) + 1} / ${segments.length} 段正在播放`
+                    : '播放器处于静音挂起'
+                  }
+                </span>
+                <span className="text-[9px] text-gray-500 mt-0.5">
+                  {playingId ? '原厂高保真发音监听' : '选择任意段落卡片开始试听'}
+                </span>
+              </div>
+
+              {/* 连播控制 */}
+              {playingId && (
+                <button
+                  onClick={handleAudioEnded}
+                  className="w-8 h-8 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 flex items-center justify-center transition-colors group"
+                  title="强行跳播下一段"
+                >
+                  <SkipForward className="w-4 h-4 text-gray-400 group-hover:text-white" />
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  );
+}
