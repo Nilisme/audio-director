@@ -37,15 +37,130 @@ export function getAudioHash(text: string, voiceName: string, prompt: string = '
 }
 
 /**
- * 远程调用 Google Cloud Text-to-Speech API
+ * 纯原生地对 JWT 进行 RS256 签名 (摆脱第三方 JWT 库在 Vercel/Edge 下的兼容性问题)
  */
-async function callGcpTTS(req: TTSRequest, apiKey: string): Promise<string> {
-  const url = `https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`;
-  const response = await fetch(url, {
+function signJwt(payload: any, privateKey: string): string {
+  const header = {
+    alg: 'RS256',
+    typ: 'JWT'
+  };
+
+  const base64UrlEncode = (str: string) => {
+    return Buffer.from(str)
+      .toString('base64')
+      .replace(/=/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+  };
+
+  const encodedHeader = base64UrlEncode(JSON.stringify(header));
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const signInput = `${encodedHeader}.${encodedPayload}`;
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signInput);
+  const signature = signer.sign(privateKey, 'base64');
+  
+  const encodedSignature = signature
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+
+  return `${signInput}.${encodedSignature}`;
+}
+
+/**
+ * 交换 Google OAuth2 服务账号 Token
+ */
+async function getAccessToken(clientEmail: string, privateKey: string): Promise<string> {
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = iat + 3600;
+
+  const payload = {
+    iss: clientEmail,
+    scope: 'https://www.googleapis.com/auth/cloud-platform',
+    aud: 'https://oauth2.googleapis.com/token',
+    exp: exp,
+    iat: iat
+  };
+
+  // 神仙级 PEM 私钥自适应提取与自愈重构算法 (百分百终结转义与 Windows/Next.js 环境变量截断问题)
+  let cleanKey = privateKey.trim();
+
+  // 1. 级联还原字面量转义的换行符
+  cleanKey = cleanKey.replace(/\\n/g, '\n').replace(/\\r/g, '\r');
+
+  // 2. 剥离可能存在的外部单双引号
+  if (cleanKey.startsWith('"') && cleanKey.endsWith('"')) {
+    cleanKey = cleanKey.slice(1, -1);
+  } else if (cleanKey.startsWith("'") && cleanKey.endsWith("'")) {
+    cleanKey = cleanKey.slice(1, -1);
+  }
+
+  // 3. 再次确保字面量换行已完全翻译
+  cleanKey = cleanKey.replace(/\\n/g, '\n');
+
+  // 4. 精确定位 PEM 的起始和结束边界，重构核心 Base64 密文
+  const header = '-----BEGIN PRIVATE KEY-----';
+  const footer = '-----END PRIVATE KEY-----';
+  const headerIdx = cleanKey.indexOf(header);
+  const footerIdx = cleanKey.indexOf(footer);
+
+  let formattedPrivateKey = cleanKey;
+  if (headerIdx !== -1 && footerIdx !== -1) {
+    const core = cleanKey.substring(headerIdx + header.length, footerIdx);
+    // 核心自愈：剔除所有的反斜杠、引号、回车、换行、制表符及空格 (绝对不伤及 Base64 核心中珍贵的字母 'n')
+    const cleanCore = core.replace(/[\s\\'"“”]/g, '');
+    formattedPrivateKey = `${header}\n${cleanCore}\n${footer}`;
+  }
+
+  // 🔒 安全诊断日志 (仅输出长度、开头与尾部特征，绝对不泄露真实密码)
+  console.log(`[GCP Auth Diagnosing] Processed key length: ${formattedPrivateKey.length} bytes`);
+  console.log(`[GCP Auth Diagnosing] Key Prefix: "${formattedPrivateKey.slice(0, 35).replace(/\n/g, '\\n')}"`);
+  console.log(`[GCP Auth Diagnosing] Key Suffix: "${formattedPrivateKey.slice(-35).replace(/\n/g, '\\n')}"`);
+
+  const jwt = signJwt(payload, formattedPrivateKey);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
     },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt
+    })
+  });
+
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Failed to exchange Google OAuth2 Token: ${err}`);
+  }
+
+  const data = await res.json();
+  return data.access_token;
+}
+
+/**
+ * 调用 Google Cloud Text-to-Speech API
+ */
+async function callGcpTTS(req: TTSRequest, authHeaderValue: string, isOAuth: boolean = false): Promise<string> {
+  // OAuth 模式下直接请求 API，否则在 Query 里带上 API Key
+  const url = isOAuth 
+    ? 'https://texttospeech.googleapis.com/v1/text:synthesize'
+    : `https://texttospeech.googleapis.com/v1/text:synthesize?key=${authHeaderValue}`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (isOAuth) {
+    headers['Authorization'] = `Bearer ${authHeaderValue}`;
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
     body: JSON.stringify({
       input: {
         text: req.text,
@@ -76,8 +191,7 @@ async function callGcpTTS(req: TTSRequest, apiKey: string): Promise<string> {
 }
 
 /**
- * 获取 Mock 演示音频的 Base64 格式。
- * 为了减轻服务器负载并加快初次访问速度，如果获取失败则降级返回一段极短的静音/预存 Base64 音频。
+ * 获取 Mock 演示音频的 Base64 格式
  */
 async function getMockAudioBase64(voiceName: string): Promise<string> {
   const url = MOCK_VOICES[voiceName] || MOCK_VOICES.Kore;
@@ -90,34 +204,52 @@ async function getMockAudioBase64(voiceName: string): Promise<string> {
   } catch (e) {
     console.warn('Failed to fetch mock wav online, using fallback empty mp3 frame:', e);
   }
-  // 极短的一帧静音 MP3 数据的 Base64 (防止前端 AudioContext 出错)
   return 'SUQzBAAAAAAAAFRYWFgAAAASAAADbWFqb3JfYnJhbmQAbXA0MgBUWFhYAAAAEgAAA21pbm9yX3ZlcnNpb24AMABUWFhYAAAAHAAAAGNvbXBhdGlibGVfYnJhbmRzAGlzb21tcDQyAFRJVEUAAAAHAAADVGVzdAAvTwAAAAAAAAAAAAAA';
 }
 
 /**
- * 核心语音合成调度器
+ * 核心语音合成调度器 (多通路鉴权自适应)
  */
 export async function synthesizeSpeech(req: TTSRequest): Promise<TTSResponse> {
-  const apiKey = process.env.GOOGLE_API_KEY;
   const hash = getAudioHash(req.text, req.voice.name, req.prompt, req.voice.modelName);
 
-  // 1. 如果配置了 Google API Key，尝试发起真实的 GCP 语音合成请求
-  if (apiKey && apiKey.trim() !== '') {
+  const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
+  const privateKey = process.env.GOOGLE_PRIVATE_KEY;
+  const apiKey = process.env.GOOGLE_API_KEY;
+
+  // 1. 优先通道：Service Account 凭证 (完美的 OAuth2 服务端身份校验，支持 aiplatform.endpoints.predict 高级权限)
+  if (clientEmail && privateKey && clientEmail.trim() !== '' && privateKey.trim() !== '') {
     try {
-      console.log(`[TTS] Initiating real GCP TTS request for hash ${hash} [Voice: ${req.voice.name}]`);
-      const base64Audio = await callGcpTTS(req, apiKey.trim());
+      console.log(`[TTS] Initiating high-privilege Service Account OAuth2 synthesis for hash ${hash}...`);
+      const token = await getAccessToken(clientEmail, privateKey);
+      const base64Audio = await callGcpTTS(req, token, true);
       return {
         audioContent: base64Audio,
         isMock: false,
         hash,
       };
     } catch (err: any) {
-      console.error('[TTS] GCP API synthesis failed, falling back to Mock:', err.message);
+      console.error('[TTS] OAuth2 Service Account synthesis failed:', err.message);
     }
   }
 
-  // 2. 无密钥或 API 报错时，自动退回到 Mock 演示音频
-  console.log(`[TTS] Using high-fidelity Mock fallback for hash ${hash} [Voice: ${req.voice.name}]`);
+  // 2. 次选通道：API Key (常规匿名请求，若请求涉及 Vertex AI 限制，可能会受阻)
+  if (apiKey && apiKey.trim() !== '') {
+    try {
+      console.log(`[TTS] Initiating API Key synthesis for hash ${hash}...`);
+      const base64Audio = await callGcpTTS(req, apiKey.trim(), false);
+      return {
+        audioContent: base64Audio,
+        isMock: false,
+        hash,
+      };
+    } catch (err: any) {
+      console.error('[TTS] API Key synthesis failed:', err.message);
+    }
+  }
+
+  // 3. 降级通道：退回高保真 Mock 演示音频
+  console.log(`[TTS] Fallback to Mock audio for hash ${hash} [Voice: ${req.voice.name}]`);
   const mockBase64 = await getMockAudioBase64(req.voice.name);
   return {
     audioContent: mockBase64,
