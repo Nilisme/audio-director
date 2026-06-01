@@ -126,7 +126,7 @@ export default function DirectorStudio() {
           prompt: segment.prompt,
           voice: {
             name: segment.voiceName,
-            languageCode: 'en-US', // 示例发音语言
+            languageCode: 'cmn-CN', // 改为中文普通话，支持中文小说朗读
             modelName: AVAILABLE_VOICES.find(v => v.name === segment.voiceName)?.modelName || 'gemini-2.5-pro-tts',
           },
         }),
