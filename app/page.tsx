@@ -4,11 +4,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Play, Pause, Upload, Loader2, Sparkles, RefreshCw, 
   Download, Volume2, VolumeX, SkipForward, ArrowRight, 
-  Settings, AlignLeft, Headphones, Check, Layers
+  Settings, AlignLeft, Headphones, Check, Layers, Zap
 } from 'lucide-react';
 import VoiceSelector, { AVAILABLE_VOICES, VoiceOption } from '@/components/VoiceSelector';
 import Waveform from '@/components/Waveform';
 import { ParagraphSegment } from '@/lib/text-splitter';
+import { mergeAudioUrls, downloadBlob } from '@/lib/audio-merger';
 
 // 默认高戏剧张力的小说演示文本
 const DEFAULT_NOVEL_DEMO = `林海雪原，暴雨如注。打在玻璃窗上噼啪作响。
@@ -33,6 +34,11 @@ export default function DirectorStudio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [autoNext, setAutoNext] = useState(true);
   const [isGcpConfigured, setIsGcpConfigured] = useState(false);
+
+  // 受控并发与导出状态
+  const [isBatchSynthesizing, setIsBatchSynthesizing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ completed: number; total: number }>({ completed: 0, total: 0 });
+  const [isExporting, setIsExporting] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -259,14 +265,59 @@ export default function DirectorStudio() {
     clearSegmentCache(selectedSegmentId);
   };
 
-  // 批量一键合成所有段落
+  // 批量受控并发合成所有段落 (Concurrency Limit = 3)
   const handleSynthesizeAll = async () => {
-    for (const segment of segments) {
-      try {
-        await synthesizeSegment(segment);
-      } catch (e) {
-        console.warn(`批量合成段落 ${segment.id} 失败，跳过并继续下一段`);
+    const CONCURRENCY_LIMIT = 3;
+    const pendingSegments = segments.filter((s) => !audioUrls[s.id]);
+
+    if (pendingSegments.length === 0) return;
+
+    setIsBatchSynthesizing(true);
+    setBatchProgress({ completed: 0, total: pendingSegments.length });
+
+    let completedCount = 0;
+    let index = 0;
+
+    const worker = async () => {
+      while (index < pendingSegments.length) {
+        const currentIndex = index++;
+        const segment = pendingSegments[currentIndex];
+        try {
+          await synthesizeSegment(segment);
+        } catch (e) {
+          console.warn(`[BatchTTS] 批量合成段落 ${segment.id} 失败，跳过并继续:`, e);
+        } finally {
+          completedCount++;
+          setBatchProgress({ completed: completedCount, total: pendingSegments.length });
+        }
       }
+    };
+
+    const workerPromises = Array.from(
+      { length: Math.min(CONCURRENCY_LIMIT, pendingSegments.length) },
+      () => worker()
+    );
+
+    await Promise.all(workerPromises);
+    setIsBatchSynthesizing(false);
+  };
+
+  // 一键无缝拼接并导出全章音频 (.WAV)
+  const handleExportFullChapter = async () => {
+    // 按照 segments 顺序过滤提取音轨链接
+    const urls = segments.map((s) => audioUrls[s.id]).filter(Boolean);
+    if (urls.length === 0) return;
+
+    setIsExporting(true);
+    try {
+      const mergedWavBlob = await mergeAudioUrls(urls, 0.3);
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      downloadBlob(mergedWavBlob, `小说全章有声书_${timestamp}.wav`);
+    } catch (err: any) {
+      console.error('全章音频合并导出失败:', err);
+      alert(`导出音频失败: ${err.message || '未知错误'}`);
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -349,18 +400,77 @@ export default function DirectorStudio() {
                 剧本分轨数: <strong className="text-gray-200">{segments.length}</strong>
               </span>
               <span className="text-[11px] text-gray-400">
-                已合成: <strong className="text-amber-500">{Object.keys(audioUrls).length}</strong>
+                已合成: <strong className="text-amber-500">{Object.keys(audioUrls).length} / {segments.length}</strong>
               </span>
             </div>
 
+            {/* 受控并发进度条展示 */}
+            {isBatchSynthesizing && (
+              <div className="space-y-1.5 bg-indigo-950/30 p-2.5 rounded-xl border border-indigo-500/20">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-indigo-300 flex items-center gap-1 font-mono">
+                    <Zap className="w-3 h-3 text-amber-400 animate-pulse" />
+                    并发线程池 (3x):
+                  </span>
+                  <span className="text-gray-300 font-mono">
+                    {batchProgress.completed} / {batchProgress.total} ({Math.round((batchProgress.completed / (batchProgress.total || 1)) * 100)}%)
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-black/60 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500 to-indigo-500 transition-all duration-300 rounded-full"
+                    style={{
+                      width: `${(batchProgress.completed / (batchProgress.total || 1)) * 100}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 并发合成控制按钮 */}
             <button
               onClick={handleSynthesizeAll}
-              disabled={segments.length === 0}
-              className="w-full py-2 px-4 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs transition-colors font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
+              disabled={segments.length === 0 || isBatchSynthesizing || Object.keys(audioUrls).length === segments.length}
+              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs transition-all font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none active:scale-[0.98]"
             >
-              <Headphones className="w-3.5 h-3.5" />
-              一键并发合成全章
+              {isBatchSynthesizing ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  并发合成全章中 ({batchProgress.completed}/{batchProgress.total})...
+                </>
+              ) : Object.keys(audioUrls).length === segments.length && segments.length > 0 ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  全章段落已全部合成就绪
+                </>
+              ) : (
+                <>
+                  <Zap className="w-3.5 h-3.5 text-amber-400 fill-amber-400/20" />
+                  {Object.keys(audioUrls).length > 0 ? '一键补全剩余并发合成' : '一键并发合成全章 (3x极速)'}
+                </>
+              )}
             </button>
+
+            {/* 一键导出全章完整音频 (.WAV) 按钮 */}
+            {Object.keys(audioUrls).length > 0 && (
+              <button
+                onClick={handleExportFullChapter}
+                disabled={isExporting}
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 border border-emerald-500/40 text-emerald-300 text-xs transition-all font-semibold flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/5 active:scale-[0.98]"
+              >
+                {isExporting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                    正在拼装高清全章音频...
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    导出全章完整音频 (.WAV)
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </section>
 
