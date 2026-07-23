@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Play, Pause, Upload, Loader2, Sparkles, RefreshCw, 
   Download, Volume2, VolumeX, SkipForward, ArrowRight, 
-  Settings, AlignLeft, Headphones, Check, Layers, Zap
+  Settings, AlignLeft, Headphones, Check, Layers, Zap, Gauge
 } from 'lucide-react';
 import VoiceSelector, { AVAILABLE_VOICES, VoiceOption } from '@/components/VoiceSelector';
 import Waveform from '@/components/Waveform';
@@ -34,6 +34,18 @@ export default function DirectorStudio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [autoNext, setAutoNext] = useState(true);
   const [isGcpConfigured, setIsGcpConfigured] = useState(false);
+
+  // 全局统一音色与语速状态
+  const [globalVoiceName, setGlobalVoiceName] = useState<string>('Achird');
+  const [speakingRate, setSpeakingRate] = useState<number>(1.0);
+
+  // 语速变动切置处理
+  const handleSpeakingRateChange = (rate: number) => {
+    setSpeakingRate(rate);
+    // 清空已生成的音频缓存，保证下次全部用新语速重新合成
+    Object.values(audioUrls).forEach((url) => URL.revokeObjectURL(url));
+    setAudioUrls({});
+  };
 
   // 受控并发与导出状态
   const [isBatchSynthesizing, setIsBatchSynthesizing] = useState(false);
@@ -89,9 +101,13 @@ export default function DirectorStudio() {
       });
       const data = await res.json();
       if (data.success && data.segments) {
-        setSegments(data.segments);
-        if (data.segments.length > 0) {
-          setSelectedSegmentId(data.segments[0].id);
+        const formattedSegs = data.segments.map((s: any) => ({
+          ...s,
+          voiceName: globalVoiceName,
+        }));
+        setSegments(formattedSegs);
+        if (formattedSegs.length > 0) {
+          setSelectedSegmentId(formattedSegs[0].id);
         }
       }
     } catch (error) {
@@ -100,9 +116,10 @@ export default function DirectorStudio() {
       const lines = textToParse.split('\n').filter(l => l.trim().length > 0);
       const mockSegs = lines.map((line, idx) => ({
         id: `seg-${idx}`,
-        type: line.includes('：') || line.includes(':') ? 'dialogue' as const : 'narration' as const,
+        type: 'narration' as const,
+        index: idx + 1,
         text: line,
-        voiceName: line.includes('林溪') ? 'Aoede' : line.includes('李明') ? 'Fenrir' : 'Achird',
+        voiceName: globalVoiceName,
         prompt: 'Speak naturally.',
       }));
       setSegments(mockSegs);
@@ -130,9 +147,10 @@ export default function DirectorStudio() {
         body: JSON.stringify({
           text: segment.text,
           prompt: segment.prompt,
+          speakingRate: speakingRate,
           voice: {
             name: segment.voiceName,
-            languageCode: 'cmn-CN', // 改为中文普通话，支持中文小说朗读
+            languageCode: 'cmn-CN',
             modelName: AVAILABLE_VOICES.find(v => v.name === segment.voiceName)?.modelName || 'gemini-2.5-pro-tts',
           },
         }),
@@ -256,13 +274,18 @@ export default function DirectorStudio() {
     }
   };
 
-  // 指定音色给当前选中的段落卡片
-  const handleAssignVoice = (voice: VoiceOption) => {
-    if (!selectedSegmentId) return;
+  // 点击右侧配音库，一键统一切换全章所有段落的朗读音色
+  const handleSelectGlobalVoice = (voice: VoiceOption) => {
+    setGlobalVoiceName(voice.name);
+    // 统一切换所有段落的音色
     setSegments((prev) =>
-      prev.map((s) => (s.id === selectedSegmentId ? { ...s, voiceName: voice.name } : s))
+      prev.map((s) => ({ ...s, voiceName: voice.name }))
     );
-    clearSegmentCache(selectedSegmentId);
+    // 清空已合成的音频缓存，使得后续重新以此音色全量合成
+    Object.values(audioUrls).forEach((url) => {
+      URL.revokeObjectURL(url);
+    });
+    setAudioUrls({});
   };
 
   // 批量受控并发合成所有段落 (Concurrency Limit = 3)
@@ -325,29 +348,29 @@ export default function DirectorStudio() {
   const currentSelectedSegment = segments.find(s => s.id === selectedSegmentId);
 
   return (
-    <div className="min-h-screen flex flex-col relative z-10 text-gray-200">
+    <div className="h-full w-full flex flex-col relative z-10 text-gray-200 overflow-hidden bg-[#060913]">
       
       {/* =========================================================================
          ⭐ 顶部导航 (Top Header)
          ========================================================================= */}
-      <header className="px-6 py-4 border-b border-white/5 bg-black/20 backdrop-blur-md flex items-center justify-between">
+      <header className="px-6 py-3 border-b border-white/5 bg-black/20 backdrop-blur-md flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-amber-500/10">
-            <Headphones className="w-5 h-5 text-white" />
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-amber-500/10">
+            <Headphones className="w-4 h-4 text-white" />
           </div>
           <div>
-            <h1 className="text-base font-bold tracking-wider text-white">有声书导演工作台</h1>
-            <p className="text-[10px] text-gray-400 font-mono tracking-widest uppercase">The Director's Studio v1.0</p>
+            <h1 className="text-sm font-bold tracking-wider text-white">有声书导演工作台</h1>
+            <p className="text-[9px] text-gray-400 font-mono tracking-widest uppercase">The Director's Studio v1.0</p>
           </div>
         </div>
 
         {/* 顶部中央：当前合成类型标徽 */}
         <div className="flex items-center gap-2">
-          <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1.5 status-pill select-none">
+          <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1.5 status-pill select-none">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             演示引擎: Chirp 3 HD
           </span>
-          <span className="text-[10px] px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-500 select-none font-mono">
+          <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-500 select-none font-mono">
             Gemini-TTS Enabled
           </span>
         </div>
@@ -356,12 +379,12 @@ export default function DirectorStudio() {
       {/* =========================================================================
          🏛️ 三栏核心工作台架构 (Main Layout)
          ========================================================================= */}
-      <main className="flex-1 grid grid-cols-12 overflow-hidden h-[calc(100vh-69px)]">
+      <main className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden w-full">
         
         {/* -------------------------------------------------------------------------
-           左侧：小说导入与章节解析器 (Left Column - 2.5/12)
+           左侧：小说导入与章节解析器 (Left Column - 3/12)
            ------------------------------------------------------------------------- */}
-        <section className="col-span-3 border-r border-white/5 bg-black/10 p-5 flex flex-col h-full overflow-y-auto">
+        <section className="col-span-3 border-r border-white/5 bg-black/10 p-4 flex flex-col h-full min-h-0 overflow-y-auto custom-scrollbar">
           <div className="flex items-center gap-2 mb-3">
             <AlignLeft className="w-4 h-4 text-amber-500" />
             <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-300">小说文本解析仓</h2>
@@ -402,6 +425,41 @@ export default function DirectorStudio() {
               <span className="text-[11px] text-gray-400">
                 已合成: <strong className="text-amber-500">{Object.keys(audioUrls).length} / {segments.length}</strong>
               </span>
+            </div>
+
+            {/* 语音 TTS 合成语速调控面板 (云端 AI 采样级) */}
+            <div className="space-y-1.5 p-2.5 bg-black/40 rounded-xl border border-white/5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-gray-400 flex items-center gap-1.5 font-medium">
+                  <Gauge className="w-3.5 h-3.5 text-amber-500" />
+                  TTS 云端合成语速:
+                </span>
+                <span className="text-amber-400 font-mono font-bold text-xs">{speakingRate}x</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1 pt-1 select-none">
+                {[
+                  { rate: 0.75, label: '0.75x' },
+                  { rate: 1.0, label: '1.0x' },
+                  { rate: 1.25, label: '1.25x' },
+                  { rate: 1.5, label: '1.5x' },
+                  { rate: 2.0, label: '2.0x' },
+                ].map((item) => {
+                  const isActive = speakingRate === item.rate;
+                  return (
+                    <button
+                      key={item.rate}
+                      onClick={() => handleSpeakingRateChange(item.rate)}
+                      className={`py-1 rounded-lg text-[10px] font-mono transition-all border ${
+                        isActive
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-400 font-bold shadow-sm'
+                          : 'bg-white/[0.02] border-white/5 text-gray-400 hover:text-gray-200 hover:bg-white/5'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* 受控并发进度条展示 */}
@@ -475,10 +533,10 @@ export default function DirectorStudio() {
         </section>
 
         {/* -------------------------------------------------------------------------
-           中间：导演创作画布（分段剧本编辑器 - 6.5/12）
+           中间：导演创作画布（分段剧本编辑器 - 6/12）
            ------------------------------------------------------------------------- */}
-        <section className="col-span-6 p-6 flex flex-col h-full bg-gradient-to-b from-black/20 to-black/40">
-          <div className="flex items-center justify-between mb-4">
+        <section className="col-span-6 p-4 flex flex-col h-full min-h-0 overflow-hidden bg-gradient-to-b from-black/20 to-black/40">
+          <div className="flex items-center justify-between mb-3 flex-shrink-0">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-amber-500" />
               <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-300">剧本导演剪辑台 (画布)</h2>
@@ -498,8 +556,8 @@ export default function DirectorStudio() {
             </div>
           </div>
 
-          {/* 段落剧本列表 */}
-          <div className="flex-1 overflow-y-auto space-y-3.5 pr-2">
+          {/* 段落剧本列表 (独立局部滚动) */}
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-2 custom-scrollbar">
             {segments.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-8 border border-dashed border-white/5 rounded-2xl bg-white/[0.01]">
                 <Loader2 className="w-8 h-8 text-gray-600 animate-spin mb-3" />
@@ -517,7 +575,7 @@ export default function DirectorStudio() {
                   <div
                     key={seg.id}
                     onClick={() => setSelectedSegmentId(seg.id)}
-                    className={`segment-card p-4 rounded-2xl glass-panel group ${
+                    className={`segment-card p-3.5 rounded-2xl glass-panel group ${
                       seg.type === 'narration' ? 'narration' : 'dialogue'
                     } ${isSelected ? 'border-indigo-500/30' : ''} ${
                       isCurrentPlaying ? 'playing' : ''
@@ -526,18 +584,14 @@ export default function DirectorStudio() {
                     {/* 卡片头部信息 */}
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        {/* 角色类型徽章 */}
-                        <span className={`text-[10px] px-2 py-0.5 rounded-md font-medium select-none ${
-                          seg.type === 'narration'
-                            ? 'bg-indigo-950/40 text-indigo-400 border border-indigo-900/50'
-                            : 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/50'
-                        }`}>
-                          {seg.type === 'narration' ? '旁白' : `角色 | ${seg.speaker || '未知'}`}
+                        {/* 纯净字数段落徽章 */}
+                        <span className="text-[10px] px-2 py-0.5 rounded-md font-medium select-none bg-indigo-950/40 text-indigo-300 border border-indigo-900/50 font-mono">
+                          第 {idx + 1} 段 ({seg.text.length}字)
                         </span>
 
                         {/* 指派音色微徽章 */}
                         <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1 select-none">
-                          音色: <strong className="text-gray-200">{seg.voiceName}</strong>
+                          指派音色: <strong className="text-gray-200">{seg.voiceName}</strong>
                         </span>
 
                         {/* 是否已合成标记 */}
@@ -585,52 +639,21 @@ export default function DirectorStudio() {
                       />
                     </div>
 
-                    {/* 段落情绪/Prompt 高级微调快捷栏 */}
-                    <div className="mt-3 pt-2.5 border-t border-white/[0.03] flex items-center justify-between text-[10px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-gray-500 font-mono select-none">情感特质:</span>
-                        <div className="flex items-center gap-1 flex-wrap">
-                          {[
-                            { label: '耳语🤫', p: 'Speak in a very soft, intimate whisper.' },
-                            { label: '悲伤💧', p: 'Speak in a sad, emotional, and sorrowful voice.' },
-                            { label: '激昂⚡', p: 'Speak in an angry, intense and furious tone.' },
-                            { label: '快乐😊', p: 'Speak in a happy, cheerful and delighted way.' },
-                            { label: '自然🍃', p: 'Speak naturally and lively.' },
-                          ].map((emo) => {
-                            const isEmoActive = seg.prompt.includes(emo.label.slice(0, -2)) || seg.prompt === emo.p;
-                            return (
-                              <button
-                                key={emo.label}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSegmentPrompt(seg.id, emo.p);
-                                }}
-                                className={`px-2 py-0.5 rounded-full transition-all border ${
-                                  isEmoActive
-                                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
-                                    : 'bg-white/[0.01] border-white/5 text-gray-400 hover:border-white/10 hover:text-gray-300'
-                                }`}
-                              >
-                                {emo.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* 局部重置缓存按钮 */}
-                      {hasAudio && (
+                    {/* 局部重置缓存控制 */}
+                    {hasAudio && (
+                      <div className="mt-2 pt-2 border-t border-white/[0.03] flex items-center justify-end">
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             clearSegmentCache(seg.id);
                           }}
-                          className="text-[9px] text-gray-500 hover:text-gray-300 font-mono tracking-wider transition-colors select-none"
+                          className="text-[9px] text-gray-500 hover:text-amber-400 font-mono tracking-wider transition-colors select-none flex items-center gap-1"
                         >
-                          重构音频
+                          <RefreshCw className="w-2.5 h-2.5" />
+                          重构本段音频
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -641,20 +664,21 @@ export default function DirectorStudio() {
         {/* -------------------------------------------------------------------------
            右侧：声音演员分配库 & 全局播放监视 (Right Column - 3/12)
            ------------------------------------------------------------------------- */}
-        <section className="col-span-3 border-l border-white/5 bg-black/10 p-5 flex flex-col h-full overflow-y-auto">
-          {/* 配音演员卡片库 */}
-          <div className="flex-1 overflow-y-auto pb-4">
+        <section className="col-span-3 border-l border-white/5 bg-black/10 p-4 flex flex-col h-full min-h-0 overflow-hidden">
+          {/* 配音演员卡片库 (独立独立内部滚动) */}
+          <div className="flex-1 min-h-0 overflow-hidden flex flex-col pb-2">
             <VoiceSelector
-              selectedVoiceName={currentSelectedSegment ? currentSelectedSegment.voiceName : ''}
-              onSelectVoice={handleAssignVoice}
+              selectedVoiceName={globalVoiceName}
+              onSelectVoice={handleSelectGlobalVoice}
+              title="全章统一朗读音色库"
             />
           </div>
 
-          {/* 底部：常驻全局导演监控器 (Web Waveform + Audio Element) */}
-          <div className="pt-4 border-t border-white/5 space-y-4">
+          {/* 底部：常驻全局导演监控器 (Web Waveform + Audio Element - 视口底部固定) */}
+          <div className="pt-3 border-t border-white/5 space-y-3 flex-shrink-0">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-widest text-amber-500/90 flex items-center gap-1.5 select-none">
-                <Headphones className="w-4 h-4 text-amber-500" />
+              <span className="text-xs font-semibold uppercase tracking-widest text-amber-500 flex items-center gap-1.5 select-none">
+                <Headphones className="w-3.5 h-3.5 text-amber-500" />
                 导演监视监听器
               </span>
               {playingId && (
@@ -671,7 +695,7 @@ export default function DirectorStudio() {
             />
 
             {/* 全局简易控制器 */}
-            <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between">
+            <div className="p-3 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between">
               <div className="flex flex-col">
                 <span className="text-[11px] font-bold text-gray-200">
                   {playingId 
@@ -688,10 +712,10 @@ export default function DirectorStudio() {
               {playingId && (
                 <button
                   onClick={handleAudioEnded}
-                  className="w-8 h-8 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 flex items-center justify-center transition-colors group"
+                  className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 flex items-center justify-center transition-colors group"
                   title="强行跳播下一段"
                 >
-                  <SkipForward className="w-4 h-4 text-gray-400 group-hover:text-white" />
+                  <SkipForward className="w-3.5 h-3.5 text-gray-400 group-hover:text-white" />
                 </button>
               )}
             </div>

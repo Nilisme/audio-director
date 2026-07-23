@@ -10,6 +10,7 @@ export interface TTSRequest {
   text: string;
   prompt?: string;
   voice: TTSVoiceParams;
+  speakingRate?: number;
 }
 
 export interface TTSResponse {
@@ -26,13 +27,21 @@ export const MOCK_VOICES: Record<string, string> = {
   Fenrir: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-fenrir.wav?hl=zh-cn',
   Kore: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-kore.wav?hl=zh-cn',
   Charon: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-charon.wav?hl=zh-cn',
+  Puck: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-fenrir.wav?hl=zh-cn',
+  Leda: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-callirrhoe.wav?hl=zh-cn',
+  Orpheus: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-achird.wav?hl=zh-cn',
+  Despina: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-aoeda.wav?hl=zh-cn',
+  Enceladus: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-charon.wav?hl=zh-cn',
+  Triton: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-fenrir.wav?hl=zh-cn',
+  Pandora: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-callirrhoe.wav?hl=zh-cn',
+  Hyperion: 'https://docs.cloud.google.com/static/text-to-speech/docs/audio/chirp3-hd-achird.wav?hl=zh-cn',
 };
 
 /**
  * 计算参数特征 HASH 码，用于高效率音频缓存层
  */
-export function getAudioHash(text: string, voiceName: string, prompt: string = '', modelName: string = ''): string {
-  const data = `${text}|${voiceName}|${prompt}|${modelName}`;
+export function getAudioHash(text: string, voiceName: string, prompt: string = '', modelName: string = '', speakingRate: number = 1.0): string {
+  const data = `${text}|${voiceName}|${prompt}|${modelName}|${speakingRate}`;
   return crypto.createHash('md5').update(data).digest('hex');
 }
 
@@ -173,6 +182,7 @@ async function callGcpTTS(req: TTSRequest, authHeaderValue: string, isOAuth: boo
       },
       audioConfig: {
         audioEncoding: 'MP3',
+        speakingRate: req.speakingRate || 1.0,
       },
     }),
   });
@@ -211,7 +221,8 @@ async function getMockAudioBase64(voiceName: string): Promise<string> {
  * 核心语音合成调度器 (多通路鉴权自适应)
  */
 export async function synthesizeSpeech(req: TTSRequest): Promise<TTSResponse> {
-  const hash = getAudioHash(req.text, req.voice.name, req.prompt, req.voice.modelName);
+  const speakingRate = req.speakingRate || 1.0;
+  const hash = getAudioHash(req.text, req.voice.name, req.prompt, req.voice.modelName, speakingRate);
 
   const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
   const privateKey = process.env.GOOGLE_PRIVATE_KEY;

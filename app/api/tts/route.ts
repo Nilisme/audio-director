@@ -18,7 +18,7 @@ function ensureCacheDir() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { text, prompt, voice } = body;
+    const { text, prompt, voice, speakingRate = 1.0 } = body;
 
     if (!text || !voice || !voice.name) {
       return NextResponse.json(
@@ -31,8 +31,8 @@ export async function POST(req: NextRequest) {
     const languageCode = voice.languageCode || 'zh-CN';
     const modelName = voice.modelName || 'gemini-2.5-flash-tts';
     
-    // 1. 计算当前参数的唯一 Hash 指纹
-    const hash = getAudioHash(text, name, prompt, modelName);
+    // 1. 计算当前参数的唯一 Hash 指纹 (包含语速)
+    const hash = getAudioHash(text, name, prompt, modelName, Number(speakingRate) || 1.0);
     
     // 我们根据音色来推断文件的实际后缀名。Mock 的音色是 wav，真实的 GCP 编码是 MP3。
     // 为了兼容，我们都保存为实际数据流，扩展名可以使用 .audio
@@ -70,6 +70,7 @@ export async function POST(req: NextRequest) {
       text,
       prompt,
       voice: { name, languageCode, modelName },
+      speakingRate: Number(speakingRate) || 1.0,
     });
 
     const audioBuffer = Buffer.from(ttsResult.audioContent, 'base64');
