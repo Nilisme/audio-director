@@ -11,7 +11,7 @@ export interface VoiceOption {
   avatarColor: string;
   languageCode: string;
   modelName: string;
-  category: 'pro' | 'flash' | 'chirp';
+  category: 'pro' | 'flash';
   tag: string;
 }
 
@@ -139,28 +139,6 @@ export const AVAILABLE_VOICES: VoiceOption[] = [
     category: 'flash',
     tag: '幽默配角',
   },
-
-  // --- Chirp 3 HD (超高保真) ---
-  {
-    name: 'Pandora',
-    gender: '女',
-    desc: '沉浸深情 · 纪录片解说女声',
-    avatarColor: 'from-violet-600 to-purple-600',
-    languageCode: 'cmn-CN',
-    modelName: 'chirp-3-hd',
-    category: 'chirp',
-    tag: '纪录片解说',
-  },
-  {
-    name: 'Hyperion',
-    gender: '男',
-    desc: '磅礴大气 · 史诗预告片男音',
-    avatarColor: 'from-red-600 to-amber-600',
-    languageCode: 'cmn-CN',
-    modelName: 'chirp-3-hd',
-    category: 'chirp',
-    tag: '史诗预告',
-  },
 ];
 
 interface VoiceSelectorProps {
@@ -171,7 +149,7 @@ interface VoiceSelectorProps {
 
 export default function VoiceSelector({ selectedVoiceName, onSelectVoice, title = '配音演员库' }: VoiceSelectorProps) {
   const [playingVoice, setPlayingVoice] = useState<string | null>(null);
-  const [modelTab, setModelTab] = useState<'all' | 'pro' | 'flash' | 'chirp'>('all');
+  const [modelTab, setModelTab] = useState<'all' | 'pro' | 'flash'>('all');
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const togglePlayDemo = (voiceName: string, e: React.MouseEvent) => {
@@ -218,18 +196,17 @@ export default function VoiceSelector({ selectedVoiceName, onSelectVoice, title 
         <div className="group relative">
           <HelpCircle className="w-3.5 h-3.5 text-gray-500 cursor-help hover:text-gray-300 transition-colors" />
           <div className="absolute right-0 top-6 w-52 p-2.5 rounded-xl bg-[#0d1326] border border-white/10 text-[10px] text-gray-400 opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity z-50 shadow-xl leading-relaxed">
-            支持按 TTS 引擎模型切换声线分类。点击卡片可将对应音色指定给选中的剧本卡片；点击头像播放按钮可现场试听声音声线。
+            支持按 TTS 引擎模型切换声线分类。点击卡片可一键设定为全章统一朗读音色；点击头像播放按钮可现场试听声线。
           </div>
         </div>
       </div>
 
       {/* 模型 Tab 过滤器 */}
-      <div className="grid grid-cols-4 gap-1 p-1 bg-black/40 border border-white/5 rounded-xl mb-3 select-none">
+      <div className="grid grid-cols-3 gap-1 p-1 bg-black/40 border border-white/5 rounded-xl mb-3 select-none">
         {[
           { key: 'all', label: '全部', count: AVAILABLE_VOICES.length },
-          { key: 'pro', label: 'Pro戏剧', count: AVAILABLE_VOICES.filter(v => v.category === 'pro').length },
-          { key: 'flash', label: 'Flash极速', count: AVAILABLE_VOICES.filter(v => v.category === 'flash').length },
-          { key: 'chirp', label: 'Chirp 3', count: AVAILABLE_VOICES.filter(v => v.category === 'chirp').length },
+          { key: 'pro', label: 'Pro 戏剧', count: AVAILABLE_VOICES.filter(v => v.category === 'pro').length },
+          { key: 'flash', label: 'Flash 极速', count: AVAILABLE_VOICES.filter(v => v.category === 'flash').length },
         ].map((tab) => {
           const isActive = modelTab === tab.key;
           return (

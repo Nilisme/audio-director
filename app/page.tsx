@@ -368,7 +368,7 @@ export default function DirectorStudio() {
         <div className="flex items-center gap-2">
           <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-gray-400 flex items-center gap-1.5 status-pill select-none">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            演示引擎: Chirp 3 HD
+            演示引擎: Gemini 2.5 TTS
           </span>
           <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-500 select-none font-mono">
             Gemini-TTS Enabled
